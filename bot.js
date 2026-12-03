@@ -13,6 +13,7 @@ app.get('/health', (_req, res) => res.json({ ok: true, bot: 'Kaneki' }));
 app.listen(process.env.PORT || 3000, () => console.log('Servidor web activo'));
 
 const ADMIN = (process.env.ADMIN_NUMBER || '').replace(/\D/g, '');
+const PHONE_NUMBER = (process.env.PHONE_NUMBER || '').replace(/\D/g, '');
 const GEMINI_KEY = process.env.GEMINI_API_KEY || '';
 const GROQ_KEY = process.env.GROQ_API_KEY || '';
 const MODEL = process.env.GEMINI_MODEL || 'gemini-2.5-flash';
@@ -73,15 +74,27 @@ async function startBot() {
     let version;
     try { version = (await fetchLatestBaileysVersion()).version; } catch {}
     const sock = makeWASocket({
-      version, auth: state, logger, printQRInTerminal: true,
+      version, auth: state, logger,
       markOnlineOnConnect: false, syncFullHistory: false,
       browser: ['Kaneki', 'Chrome', '1.0.0']
     });
     sock.ev.on('creds.update', saveCreds);
-    sock.ev.on('connection.update', ({ connection, lastDisconnect }) => {
+    let pairingRequested = false;
+    sock.ev.on('connection.update', async ({ connection, lastDisconnect }) => {
       if (connection === 'open') {
         console.log('✅ Kaneki conectado a WhatsApp.');
         starting = false;
+      }
+      if (connection === 'connecting' && !state.creds.registered && PHONE_NUMBER && !pairingRequested) {
+        pairingRequested = true;
+        try {
+          const pairingCode = await sock.requestPairingCode(PHONE_NUMBER);
+          console.log('🔐 Código de vinculación de Kaneki:', pairingCode);
+          console.log('En WhatsApp: Dispositivos vinculados > Vincular un dispositivo > Vincular con número de teléfono.');
+        } catch (e) {
+          pairingRequested = false;
+          console.error('No se pudo generar el código de vinculación:', e.message);
+        }
       }
       if (connection === 'close') {
         const code = new Boom(lastDisconnect?.error)?.output?.statusCode;
