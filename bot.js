@@ -87,14 +87,18 @@ async function startBot() {
       }
       if (connection === 'connecting' && !state.creds.registered && PHONE_NUMBER && !pairingRequested) {
         pairingRequested = true;
-        try {
-          const pairingCode = await sock.requestPairingCode(PHONE_NUMBER);
-          console.log('🔐 Código de vinculación de Kaneki:', pairingCode);
-          console.log('En WhatsApp: Dispositivos vinculados > Vincular un dispositivo > Vincular con número de teléfono.');
-        } catch (e) {
-          pairingRequested = false;
-          console.error('No se pudo generar el código de vinculación:', e.message);
-        }
+        // Espera a que el WebSocket de WhatsApp termine de abrirse.
+        setTimeout(async () => {
+          if (state.creds.registered) return;
+          try {
+            const pairingCode = await sock.requestPairingCode(PHONE_NUMBER);
+            console.log('🔐 Código de vinculación de Kaneki:', pairingCode);
+            console.log('En WhatsApp: Dispositivos vinculados > Vincular un dispositivo > Vincular con número de teléfono.');
+          } catch (e) {
+            pairingRequested = false;
+            console.error('No se pudo generar el código de vinculación:', e.message);
+          }
+        }, 5000);
       }
       if (connection === 'close') {
         const code = new Boom(lastDisconnect?.error)?.output?.statusCode;
