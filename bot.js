@@ -76,7 +76,7 @@ async function startBot() {
     const sock = makeWASocket({
       version, auth: state, logger,
       markOnlineOnConnect: false, syncFullHistory: false,
-      browser: ['Kaneki', 'Chrome', '1.0.0']
+      browser: ['Ubuntu', 'Chrome', '20.0.04']
     });
     sock.ev.on('creds.update', saveCreds);
     let pairingRequested = false;
