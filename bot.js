@@ -1,0 +1,141 @@
+const express = require('express');
+const pino = require('pino');
+const fs = require('fs');
+const {
+  default: makeWASocket, useMultiFileAuthState,
+  DisconnectReason, fetchLatestBaileysVersion
+} = require('@whiskeysockets/baileys');
+const { Boom } = require('@hapi/boom');
+
+const app = express();
+app.get('/', (_req, res) => res.send('Kaneki está funcionando.'));
+app.get('/health', (_req, res) => res.json({ ok: true, bot: 'Kaneki' }));
+app.listen(process.env.PORT || 3000, () => console.log('Servidor web activo'));
+
+const ADMIN = (process.env.ADMIN_NUMBER || '').replace(/\D/g, '');
+const GEMINI_KEY = process.env.GEMINI_API_KEY || '';
+const GROQ_KEY = process.env.GROQ_API_KEY || '';
+const MODEL = process.env.GEMINI_MODEL || 'gemini-2.5-flash';
+const AUTH_DIR = process.env.AUTH_DIR || 'auth';
+const logger = pino({ level: 'warn' });
+let enabled = true;
+let starting = false;
+
+function numberOf(jid = '') {
+  return jid.split('@')[0].split(':')[0].replace(/\D/g, '');
+}
+function messageText(m) {
+  const x = m?.message;
+  return (x?.conversation || x?.extendedTextMessage?.text ||
+    x?.imageMessage?.caption || x?.videoMessage?.caption || '').trim();
+}
+
+async function gemini(prompt) {
+  if (!GEMINI_KEY) return null;
+  const url = `https://generativelanguage.googleapis.com/v1beta/models/${encodeURIComponent(MODEL)}:generateContent?key=${encodeURIComponent(GEMINI_KEY)}`;
+  const r = await fetch(url, {
+    method: 'POST', headers: { 'Content-Type': 'application/json' },
+    body: JSON.stringify({ contents: [{ parts: [{ text: prompt }] }],
+      generationConfig: { temperature: 0.7, maxOutputTokens: 700 } }),
+    signal: AbortSignal.timeout(25000)
+  });
+  if (!r.ok) throw new Error(`Gemini HTTP ${r.status}`);
+  const d = await r.json();
+  return d.candidates?.[0]?.content?.parts?.map(p => p.text || '').join('').trim() || null;
+}
+async function groq(prompt) {
+  if (!GROQ_KEY) return null;
+  const r = await fetch('https://api.groq.com/openai/v1/chat/completions', {
+    method: 'POST',
+    headers: { Authorization: `Bearer ${GROQ_KEY}`, 'Content-Type': 'application/json' },
+    body: JSON.stringify({ model: 'llama-3.3-70b-versatile',
+      messages: [{ role: 'user', content: prompt }], max_tokens: 700 }),
+    signal: AbortSignal.timeout(25000)
+  });
+  if (!r.ok) throw new Error(`Groq HTTP ${r.status}`);
+  const d = await r.json();
+  return d.choices?.[0]?.message?.content?.trim() || null;
+}
+async function askAI(prompt) {
+  try { const a = await gemini(prompt); if (a) return a; }
+  catch (e) { console.error('Gemini:', e.message); }
+  try { const a = await groq(prompt); if (a) return a; }
+  catch (e) { console.error('Groq:', e.message); }
+  return 'Ahora mismo no puedo conectar con mis servicios de IA. Inténtalo más tarde.';
+}
+
+async function startBot() {
+  if (starting) return;
+  starting = true;
+  try {
+    fs.mkdirSync(AUTH_DIR, { recursive: true });
+    const { state, saveCreds } = await useMultiFileAuthState(AUTH_DIR);
+    let version;
+    try { version = (await fetchLatestBaileysVersion()).version; } catch {}
+    const sock = makeWASocket({
+      version, auth: state, logger, printQRInTerminal: true,
+      markOnlineOnConnect: false, syncFullHistory: false,
+      browser: ['Kaneki', 'Chrome', '1.0.0']
+    });
+    sock.ev.on('creds.update', saveCreds);
+    sock.ev.on('connection.update', ({ connection, lastDisconnect }) => {
+      if (connection === 'open') {
+        console.log('✅ Kaneki conectado a WhatsApp.');
+        starting = false;
+      }
+      if (connection === 'close') {
+        const code = new Boom(lastDisconnect?.error)?.output?.statusCode;
+        console.log('Conexión cerrada. Código:', code || 'desconocido');
+        starting = false;
+        if (code !== DisconnectReason.loggedOut) setTimeout(startBot, 5000);
+        else console.log('Sesión cerrada. Hay que volver a vincular WhatsApp.');
+      }
+    });
+
+    sock.ev.on('messages.upsert', async ({ messages, type }) => {
+      if (type !== 'notify') return;
+      for (const msg of messages) {
+        try {
+          if (!msg.message || msg.key.fromMe) continue;
+          const chat = msg.key.remoteJid;
+          if (!chat || chat === 'status@broadcast') continue;
+          const text = messageText(msg);
+          if (!text) continue;
+          const sender = chat.endsWith('@g.us') ? (msg.key.participant || '') : chat;
+          const isAdmin = !!ADMIN && numberOf(sender) === ADMIN;
+          const cmd = text.trim();
+          const lower = cmd.toLowerCase();
+
+          if (lower === '/bot on' || lower === '/bot off') {
+            if (!isAdmin) {
+              await sock.sendMessage(chat, { text: '⛔ Solo el administrador configurado puede usar este comando.' }, { quoted: msg });
+              continue;
+            }
+            enabled = lower.endsWith('on');
+            await sock.sendMessage(chat, { text: enabled ? '✅ Kaneki está activado.' : '⏸️ Kaneki está pausado.' }, { quoted: msg });
+            continue;
+          }
+          if (!enabled) continue;
+          if (lower === '/hola') {
+            await sock.sendMessage(chat, { text: '¡Hola! 👋 Soy Kaneki. ¿En qué puedo ayudarte?' }, { quoted: msg });
+          } else if (lower === '/ayuda') {
+            await sock.sendMessage(chat, { text: '🤖 *KANЕKI — AYUDA*\\n\\n/hola — Saludar\\n/ayuda — Ver comandos\\n/ia tu pregunta — Hablar con la IA\\n\\nEl administrador puede usar /bot on y /bot off.' }, { quoted: msg });
+          } else if (lower.startsWith('/ia')) {
+            const prompt = cmd.slice(3).trim();
+            if (!prompt) {
+              await sock.sendMessage(chat, { text: 'Escribe tu pregunta después de /ia. Ejemplo: /ia ¿Qué es el sistema solar?' }, { quoted: msg });
+              continue;
+            }
+            await sock.sendMessage(chat, { text: '🧠 Déjame pensarlo...' }, { quoted: msg });
+            await sock.sendMessage(chat, { text: await askAI(prompt) }, { quoted: msg });
+          }
+        } catch (e) { console.error('Error procesando mensaje:', e.message); }
+      }
+    });
+  } catch (e) {
+    console.error('No se pudo iniciar Kaneki:', e);
+    starting = false;
+    setTimeout(startBot, 10000);
+  }
+}
+startBot();
