@@ -136,8 +136,8 @@ async function startBot() {
           if (lower === '/hola') {
             await sock.sendMessage(chat, { text: '¡Hola! 👋 Soy Kaneki. ¿En qué puedo ayudarte?' }, { quoted: msg });
           } else if (lower === '/ayuda') {
-            await sock.sendMessage(chat, { text: '🤖 *KANЕKI — AYUDA*\\n\\n/hola — Saludar\\n/ayuda — Ver comandos\\n/ia tu pregunta — Hablar con la IA\\n\\nEl administrador puede usar /bot on y /bot off.' }, { quoted: msg });
-          } else if (lower.startsWith('/ia')) {
+            await sock.sendMessage(chat, { text: '🤖 *KANEKI — AYUDA*\n\n/hola — Saludar\n/ayuda — Ver comandos\n/ia tu pregunta — Hablar con la IA\n\nEl administrador puede usar /bot on y /bot off.' }, { quoted: msg });
+          } else if (lower === '/ia' || lower.startsWith('/ia ')) {
             const prompt = cmd.slice(3).trim();
             if (!prompt) {
               await sock.sendMessage(chat, { text: 'Escribe tu pregunta después de /ia. Ejemplo: /ia ¿Qué es el sistema solar?' }, { quoted: msg });
