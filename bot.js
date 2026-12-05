@@ -3,9 +3,11 @@ const pino = require('pino');
 const fs = require('fs');
 const {
   default: makeWASocket, useMultiFileAuthState,
-  DisconnectReason, fetchLatestBaileysVersion
+  DisconnectReason, fetchLatestBaileysVersion,
+  BufferJSON, initAuthCreds, proto
 } = require('@whiskeysockets/baileys');
 const { Boom } = require('@hapi/boom');
+const { MongoClient } = require('mongodb');
 
 const app = express();
 app.get('/', (_req, res) => res.send('Kaneki está funcionando.'));
@@ -18,6 +20,8 @@ const GEMINI_KEY = process.env.GEMINI_API_KEY || '';
 const GROQ_KEY = process.env.GROQ_API_KEY || '';
 const MODEL = process.env.GEMINI_MODEL || 'gemini-2.5-flash';
 const AUTH_DIR = process.env.AUTH_DIR || 'auth';
+const MONGODB_URI = process.env.MONGODB_URI || '';
+const MONGODB_DB = process.env.MONGODB_DB || 'kaneki';
 const logger = pino({ level: 'warn' });
 let enabled = true;
 let starting = false;
@@ -65,12 +69,85 @@ async function askAI(prompt) {
   return 'Ahora mismo no puedo conectar con mis servicios de IA. Inténtalo más tarde.';
 }
 
+// Guarda la sesión de WhatsApp en MongoDB para no tener que vincular de nuevo
+// cuando Render reinicia o redespliega el servicio.
+let mongoClient = null;
+async function getAuthCollection() {
+  if (!mongoClient) {
+    mongoClient = new MongoClient(MONGODB_URI, { serverSelectionTimeoutMS: 15000 });
+    await mongoClient.connect();
+    console.log('Conectado a MongoDB.');
+  }
+  return mongoClient.db(MONGODB_DB).collection('auth');
+}
+
+async function useMongoAuthState(col) {
+  const write = (data, id) => col.replaceOne(
+    { _id: id },
+    JSON.parse(JSON.stringify(data, BufferJSON.replacer)),
+    { upsert: true }
+  );
+  const read = async (id) => {
+    const doc = await col.findOne({ _id: id });
+    if (!doc) return null;
+    const { _id, ...rest } = doc;
+    return JSON.parse(JSON.stringify(rest), BufferJSON.reviver);
+  };
+
+  const creds = (await read('creds')) || initAuthCreds();
+
+  return {
+    state: {
+      creds,
+      keys: {
+        get: async (type, ids) => {
+          const data = {};
+          await Promise.all(ids.map(async (id) => {
+            let value = await read(`${type}-${id}`);
+            if (type === 'app-state-sync-key' && value) {
+              value = proto.Message.AppStateSyncKeyData.fromObject(value);
+            }
+            data[id] = value;
+          }));
+          return data;
+        },
+        set: async (data) => {
+          const ops = [];
+          for (const category in data) {
+            for (const id in data[category]) {
+              const value = data[category][id];
+              const key = `${category}-${id}`;
+              if (value) {
+                ops.push({ replaceOne: {
+                  filter: { _id: key },
+                  replacement: JSON.parse(JSON.stringify(value, BufferJSON.replacer)),
+                  upsert: true
+                } });
+              } else {
+                ops.push({ deleteOne: { filter: { _id: key } } });
+              }
+            }
+          }
+          if (ops.length) await col.bulkWrite(ops);
+        }
+      }
+    },
+    saveCreds: () => write(creds, 'creds')
+  };
+}
+
 async function startBot() {
   if (starting) return;
   starting = true;
   try {
-    fs.mkdirSync(AUTH_DIR, { recursive: true });
-    const { state, saveCreds } = await useMultiFileAuthState(AUTH_DIR);
+    let state, saveCreds;
+    if (MONGODB_URI) {
+      ({ state, saveCreds } = await useMongoAuthState(await getAuthCollection()));
+    } else {
+      console.log('MONGODB_URI no está definida: la sesión se guarda en archivos (se pierde al reiniciar en Render gratis).');
+      fs.mkdirSync(AUTH_DIR, { recursive: true });
+      ({ state, saveCreds } = await useMultiFileAuthState(AUTH_DIR));
+    }
     let version;
     try { version = (await fetchLatestBaileysVersion()).version; } catch {}
     const sock = makeWASocket({
