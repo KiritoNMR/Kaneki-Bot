@@ -35,18 +35,48 @@ function messageText(m) {
     x?.imageMessage?.caption || x?.videoMessage?.caption || '').trim();
 }
 
+let activeModel = MODEL;
+
+// Si el modelo configurado ya no existe (error 404), busca solo el Flash más reciente disponible.
+async function discoverGeminiModel() {
+  const r = await fetch(
+    `https://generativelanguage.googleapis.com/v1beta/models?pageSize=200&key=${encodeURIComponent(GEMINI_KEY)}`,
+    { signal: AbortSignal.timeout(15000) }
+  );
+  if (!r.ok) throw new Error(`Gemini lista de modelos HTTP ${r.status}`);
+  const d = await r.json();
+  const names = (d.models || [])
+    .filter(m => (m.supportedGenerationMethods || []).includes('generateContent'))
+    .map(m => String(m.name || '').replace(/^models\//, ''))
+    .filter(n => /^gemini-\d+(\.\d+)?-flash$/.test(n));
+  const ver = n => parseFloat(n.match(/\d+(\.\d+)?/)[0]);
+  names.sort((a, b) => ver(b) - ver(a));
+  return names[0] || null;
+}
+
 async function gemini(prompt) {
   if (!GEMINI_KEY) return null;
-  const url = `https://generativelanguage.googleapis.com/v1beta/models/${encodeURIComponent(MODEL)}:generateContent?key=${encodeURIComponent(GEMINI_KEY)}`;
-  const r = await fetch(url, {
-    method: 'POST', headers: { 'Content-Type': 'application/json' },
-    body: JSON.stringify({ contents: [{ parts: [{ text: prompt }] }],
-      generationConfig: { temperature: 0.7, maxOutputTokens: 700 } }),
-    signal: AbortSignal.timeout(25000)
-  });
-  if (!r.ok) throw new Error(`Gemini HTTP ${r.status}`);
-  const d = await r.json();
-  return d.candidates?.[0]?.content?.parts?.map(p => p.text || '').join('').trim() || null;
+  for (let attempt = 0; attempt < 2; attempt++) {
+    const url = `https://generativelanguage.googleapis.com/v1beta/models/${encodeURIComponent(activeModel)}:generateContent?key=${encodeURIComponent(GEMINI_KEY)}`;
+    const r = await fetch(url, {
+      method: 'POST', headers: { 'Content-Type': 'application/json' },
+      body: JSON.stringify({ contents: [{ parts: [{ text: prompt }] }],
+        generationConfig: { temperature: 0.7, maxOutputTokens: 700 } }),
+      signal: AbortSignal.timeout(25000)
+    });
+    if (r.status === 404 && attempt === 0) {
+      const found = await discoverGeminiModel();
+      if (found && found !== activeModel) {
+        console.log(`Modelo ${activeModel} no existe. Usando ${found}.`);
+        activeModel = found;
+        continue;
+      }
+    }
+    if (!r.ok) throw new Error(`Gemini HTTP ${r.status} (modelo ${activeModel})`);
+    const d = await r.json();
+    return d.candidates?.[0]?.content?.parts?.map(p => p.text || '').join('').trim() || null;
+  }
+  return null;
 }
 async function groq(prompt) {
   if (!GROQ_KEY) return null;
@@ -62,6 +92,7 @@ async function groq(prompt) {
   return d.choices?.[0]?.message?.content?.trim() || null;
 }
 async function askAI(prompt) {
+  if (!GEMINI_KEY && !GROQ_KEY) console.error('No hay GEMINI_API_KEY ni GROQ_API_KEY configuradas en Render.');
   try { const a = await gemini(prompt); if (a) return a; }
   catch (e) { console.error('Gemini:', e.message); }
   try { const a = await groq(prompt); if (a) return a; }
@@ -213,7 +244,7 @@ async function startBot() {
           if (lower === '/hola') {
             await sock.sendMessage(chat, { text: '¡Hola! 👋 Soy Kaneki. ¿En qué puedo ayudarte?' }, { quoted: msg });
           } else if (lower === '/ayuda') {
-            await sock.sendMessage(chat, { text: '🤖 *KANEKI — AYUDA*\n\n/hola — Saludar\n/ayuda — Ver comandos\n/ia tu pregunta — Hablar con la IA\n\nEl administrador puede usar /bot on y /bot off.' }, { quoted: msg });
+            await sock.sendMessage(chat, { text: '🤖 *KANEKI — AYUDA*\n\n/hola — Saludar\n/ayuda — Ver comandos\n/ia tu pregunta — Hablar con la IA' }, { quoted: msg });
           } else if (lower === '/ia' || lower.startsWith('/ia ')) {
             const prompt = cmd.slice(3).trim();
             if (!prompt) {
