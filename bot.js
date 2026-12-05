@@ -226,6 +226,7 @@ async function startBot() {
           if (!chat || chat === 'status@broadcast') continue;
           const text = messageText(msg);
           if (!text) continue;
+          if (text.startsWith('/')) console.log('Comando recibido:', text.slice(0, 40), '| chat:', chat.split('@')[1]);
           const sender = chat.endsWith('@g.us') ? (msg.key.participant || '') : chat;
           const isAdmin = !!ADMIN && numberOf(sender) === ADMIN;
           const cmd = text.trim();
